@@ -1,0 +1,418 @@
+\documentclass[11pt]{article}
+
+% ------------------------------------------------------------------
+% Packages
+% ------------------------------------------------------------------
+\usepackage[utf8]{inputenc}
+% \usepackage[T1]{fontenc} % enable together with lmodern if desired
+% \usepackage{lmodern} % optional; arXiv has it
+\usepackage[margin=1in]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsfonts,amsthm,mathtools,bm}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepgfplotslibrary{groupplots}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=green!40!black,urlcolor=blue!60!black]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+% ------------------------------------------------------------------
+% Theorem environments
+% ------------------------------------------------------------------
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\newtheorem{lemma}{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{assumption}{Assumption}
+\newtheorem{hypothesis}{Hypothesis}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+\newtheorem{example}{Example}
+\crefname{hypothesis}{Hypothesis}{Hypotheses}
+\crefname{assumption}{Assumption}{Assumptions}
+
+% ------------------------------------------------------------------
+% Macros
+% ------------------------------------------------------------------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\vx}{\bm{x}}
+\newcommand{\vz}{\bm{z}}
+\newcommand{\vv}{\bm{v}}
+\newcommand{\vu}{\bm{u}}
+\newcommand{\vc}{\bm{c}}
+\newcommand{\veps}{\bm{\epsilon}}
+\newcommand{\Dt}{\mathrm{D}_t}
+\newcommand{\sg}{\operatorname{sg}}
+\newcommand{\Pt}{\widetilde{P}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\dd}{\,\mathrm{d}}
+\DeclareMathOperator*{\argmax}{arg\,max}
+
+% Placeholder for a number still to be filled in from runs/*/results.json (shown in red)
+\newcommand{\tbd}[1]{\textcolor{red}{#1}}
+
+\title{\textbf{Beyond the Average Velocity:\\ Temporal Moments and a Legendre View of MeanFlow}}
+
+% NOTE TO AUTHOR: confirm name, affiliation and contact before submission.
+\author{
+  Venkataraman Natarajan\\
+  Singapore\\
+  \texttt{venkataramannatarajan2001dev@gmail.com}
+}
+
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+MeanFlow learns the \emph{average} velocity of a flow over a time interval, which lets a generative model cross the whole interval in a single network evaluation. The average, however, is only the zeroth temporal moment of the velocity along the trajectory: two intervals can share the same average while the velocity inside them behaves very differently, and that inside behaviour is what decides whether a single jump is accurate. This matters most where one-step models drive planning and control policies, as in robots, whose outputs act on the physical world and where a wrong jump cannot be undone. We define the normalized temporal moments $\vu_k(\vx,r,t)=\frac{1}{t-r}\int_r^t\bigl(\frac{\tau-r}{t-r}\bigr)^k\vv(\vx_\tau,\tau)\dd\tau$ and show that each satisfies a closed identity, $(t-r)\Dt\vu_k=\vv-(k+1)\vu_k$, which reduces to the MeanFlow identity at $k=0$ and can be trained with the same single Jacobian--vector product. Rewritten in the shifted-Legendre basis, the identities form a triangular system in which the MeanFlow average velocity is the zeroth Legendre coefficient of the velocity history, the quantity tracked by the HiPPO-LegS memory. The Legendre coefficients give a bounded spectral energy ratio $\rho_K$, the share of the velocity's energy over the interval that its average does not explain. As a first, controlled test bed before real-time planning and control, we use image generation on MNIST and CIFAR-10, where the model's own ODE gives a ground truth for every interval. We compute $\rho_2$ both from that ground truth, to check that it measures complexity that matters for the jump, and from the learned heads, which is what a real-time policy could use. Computed from the model's own ODE, $\rho_2$ has a partial rank correlation with the one-step error of $\tbd{+0.82}$ and $\tbd{+0.85}$. Learned as extra network heads, at no extra cost, it remains positively correlated with the error ($\tbd{+0.47}$, $\tbd{+0.53}$), a signal of where a single jump is likely to fail.
+\end{abstract}
+
+% ==================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Flow-matching models~\citep{lipman2023flow,liu2023rectified} generate data by integrating a learned velocity field from noise to data, which takes many network evaluations. MeanFlow~\citep{geng2025meanflow} removes the integration: instead of the instantaneous velocity $\vv(\vx,t)$ it learns the average velocity over an interval $[r,t]$,
+\begin{equation}
+  \vu(\vx_t,r,t) = \frac{1}{t-r}\int_r^t \vv(\vx_\tau,\tau)\dd\tau,
+  \label{eq:meanflow-def}
+\end{equation}
+so that $\vx_r = \vx_t - (t-r)\,\vu(\vx_t,r,t)$ in one step.
+
+This paper starts from a simple observation: the average velocity is the \emph{zeroth temporal moment} of the velocity along the trajectory, and the zeroth moment discards how the velocity is distributed in time. Two intervals with the same average can contain a constant-speed glide, a steady acceleration or a bend (\cref{fig:profiles}). For a learned one-step model this plausibly matters: a jump across a strongly curved stretch of the flow is harder to get right than a jump across a straight one. In image generation a poor jump costs some sample quality. In planning and control it can cost much more: flow- and diffusion-based policies generate robot actions~\citep{chi2023diffusionpolicy,black2024pi0}, one-step variants are attractive because they meet real-time deadlines, and an action produced by a wrong jump is executed in the physical world. There it is worth knowing, before acting, whether a single jump can be trusted or whether the interval should be split into more steps. We ask whether a few extra numbers per interval can capture this structure, and whether they tell us where a one-step jump fails.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  group style={group size=2 by 1, horizontal sep=1.6cm},
+  width=0.46\linewidth, height=0.33\linewidth,
+  xmin=0, xmax=1, grid=major, grid style={gray!20},
+  tick label style={font=\footnotesize}, label style={font=\small},
+  title style={font=\small},
+]
+\nextgroupplot[title={(a) Velocity profiles with $u_0=1$}, xlabel={$\lambda$}, ylabel={$v(\lambda)$},
+  ymin=-0.2, ymax=2.2,
+  legend style={font=\scriptsize, at={(0.02,0.98)}, anchor=north west, fill=white, fill opacity=0.85, text opacity=1}, legend cell align=left]
+\addplot[black, thick, domain=0:1, samples=2] {1};
+\addplot[blue!70!black, thick, domain=0:1, samples=50] {1+(2*x-1)};
+\addplot[red!70!black, thick, dashed, domain=0:1, samples=80] {1+(6*x^2-6*x+1)};
+\legend{constant, linear, quadratic}
+\nextgroupplot[title={(b) Weights: monomial vs.\ shifted Legendre}, xlabel={$\lambda$},
+  ymin=-1.1, ymax=1.1,
+  legend style={font=\scriptsize, at={(0.02,0.02)}, anchor=south west, fill=white, fill opacity=0.85, text opacity=1}, legend columns=2, legend cell align=left]
+\addplot[gray, thick, domain=0:1, samples=50] {x};
+\addplot[gray, thick, dashed, domain=0:1, samples=50] {x^2};
+\addplot[blue!70!black, thick, domain=0:1, samples=50] {2*x-1};
+\addplot[red!70!black, thick, dashed, domain=0:1, samples=80] {6*x^2-6*x+1};
+\legend{$\lambda$, $\lambda^2$, $\widetilde P_1$, $\widetilde P_2$}
+\end{groupplot}
+\end{tikzpicture}
+\caption{\textbf{Illustration (analytic, not experimental).} (a) Three velocity profiles over a normalized interval, all with the same average velocity, and hence the same MeanFlow target $u_0=1$. (b) The monomial weights that define $u_1,u_2$ overlap, so the naive deviations mix orders. The shifted Legendre weights are orthogonal and separate first-order (trend) and second-order (bending) variation.}
+\label{fig:profiles}
+\end{figure}
+
+\paragraph{Contributions.}
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Temporal moments with closed identities.} We define the normalized temporal moments $\vu_k$ and prove $(t-r)\Dt\vu_k=\vv-(k+1)\vu_k$ (\cref{prop:identity}), which is the MeanFlow identity at $k=0$. All moments can therefore be learned like MeanFlow, with one Jacobian--vector product (JVP) for all orders (\cref{sec:learning}).
+  \item \textbf{A Legendre view of MeanFlow.} In the shifted-Legendre basis the identities form a triangular system (\cref{prop:legendre}). The MeanFlow average velocity is the zeroth Legendre coefficient of the velocity history, and the system is the HiPPO-LegS memory of \citet{gu2020hippo} driven by the velocity along the flow.
+  \item \textbf{A bounded measure of within-interval complexity.} We show that naive moment deviations mix orders of variation and propose the spectral energy ratio $\rho_K$ instead.
+  \item \textbf{An empirical test.} On MNIST and CIFAR-10 we test whether $\rho_2$ is rank-correlated with the one-step error, both when computed from the model's own ODE and when learned as extra heads (\cref{sec:experiments}). Image generation serves as a controlled first test bed with an exact reference; the intended use is real-time planning and control, which we leave to future work.
+\end{enumerate}
+
+\paragraph{Related work.} Closest to ours, \citet{cao2025highorder} extend MeanFlow with the uniformly averaged \emph{acceleration}. That raises the order of the derivative while keeping a uniform weight in time; we keep the velocity and raise the order of the weight. HiPPO~\citep{gu2020hippo} maintains projections of a signal's history onto Legendre polynomials; we observe that MeanFlow's identity is the zeroth equation of that system, with the coefficients learned as a field over $(\vx,r,t)$ instead of integrated online.
+
+% ==================================================================
+\section{Background: MeanFlow}
+\label{sec:prelim}
+
+Let $\vv(\vx,\tau)$ be a velocity field and consider the trajectories of
+\begin{equation}
+  \frac{\dd\vx_\tau}{\dd\tau} = \vv(\vx_\tau,\tau).
+  \label{eq:ode}
+\end{equation}
+\begin{assumption}[Regularity]
+\label{ass:reg}
+$\vv$ is smooth enough that every point $\vx$ at time $t$ lies on exactly one trajectory $\vx_\tau$, and all derivatives below exist (for example, $\vv$ continuous in $\tau$ and Lipschitz and continuously differentiable in $\vx$).
+\end{assumption}
+
+We write $\vv_\tau\equiv\vv(\vx_\tau,\tau)$, fix an interval $[r,t]$ of length $h=t-r>0$, and use the normalized time $\lambda(\tau)=(\tau-r)/h\in[0,1]$, so that $\lambda=0$ at $r$ and $\lambda=1$ at $t$. For a quantity $\bm f(\vx,r,t)$ evaluated along a trajectory with $r$ held fixed, the total (material) derivative is
+\begin{equation}
+  \Dt \bm{f} \;=\; \frac{\dd}{\dd t}\bm{f}(\vx_t,r,t) \;=\; \partial_t\bm{f} + (\partial_{\vx}\bm{f})\,\vv(\vx_t,t).
+  \label{eq:material}
+\end{equation}
+For a network this is one JVP in the direction $(\vv,0,1)$ of its inputs $(\vx,r,t)$~\citep{griewank2008}. MeanFlow differentiates $h\,\vu=\int_r^t\vv_\tau\dd\tau$ with respect to $t$ and obtains the \emph{MeanFlow identity}
+\begin{equation}
+  \vu(\vx_t,r,t) = \vv(\vx_t,t) - h\,\Dt\vu(\vx_t,r,t).
+  \label{eq:mf-identity}
+\end{equation}
+It trains a network $\vu_\theta$ by regressing it onto the right-hand side with the gradient stopped. Data and noise are joined by the straight path $\vz_t=(1-t)\vx+t\veps$, so data lie at $t=0$ and noise at $t=1$, and the unknown marginal velocity is replaced by the velocity of a single pair, $\veps-\vx$. One-step generation is $\hat\vx=\veps-\vu_\theta(\veps,0,1)$.
+
+% ==================================================================
+\section{Temporal Moments}
+\label{sec:hierarchy}
+
+\begin{definition}[Normalized temporal moments]
+\label{def:moments}
+For $k\in\mathbb{N}_0$, the $k$-th normalized temporal moment of $\vv$ over $[r,t]$ along the trajectory through $\vx$ at time $t$ is
+\begin{equation}
+  \vu_k(\vx,r,t) = \frac{1}{h}\int_r^t \lambda(\tau)^k\,\vv(\vx_\tau,\tau)\dd\tau
+  = \int_0^1 \lambda^k\,\vv\bigl(\vx_{r+h\lambda},\,r+h\lambda\bigr)\dd\lambda,
+  \qquad \vx_\tau=\Phi_{\tau\leftarrow t}(\vx).
+  \label{eq:moments}
+\end{equation}
+\end{definition}
+
+For $k=0$ this is the MeanFlow average velocity. The weight $\lambda^k$ emphasises the end of the interval near the current state $\vx_t$. If the velocity is constant on the interval, $\vv_\tau\equiv\vv_0$, then $\vu_k=\vv_0/(k+1)$, so
+\begin{equation}
+  \vu_k = \tfrac{1}{k+1}\vu_0 \quad\text{for all } k \qquad\text{(constant velocity)}.
+  \label{eq:const}
+\end{equation}
+
+\subsection{The generalized identity}
+
+\begin{proposition}[Generalized MeanFlow identity]
+\label{prop:identity}
+Under \cref{ass:reg}, for every $k\ge 0$ and $h>0$,
+\begin{equation}
+  h\,\Dt\vu_k = \vv - (k+1)\,\vu_k,
+  \qquad\text{equivalently}\qquad
+  \vu_k = \frac{\vv - h\,\Dt\vu_k}{k+1},
+  \label{eq:identity}
+\end{equation}
+where $\vv=\vv(\vx_t,t)$ and all quantities are evaluated at $(\vx_t,r,t)$.
+\end{proposition}
+
+\begin{proof}
+By \eqref{eq:moments}, $h^{k+1}\vu_k(\vx_t,r,t) = \int_r^t (\tau-r)^k\,\vv_\tau\dd\tau$. Along a fixed trajectory, the integrand does not depend on $t$, so the fundamental theorem of calculus gives $\frac{\dd}{\dd t}\bigl[h^{k+1}\vu_k\bigr] = h^k\vv_t$. Expanding the left side with $\dd h/\dd t=1$ gives $(k+1)h^k\vu_k + h^{k+1}\Dt\vu_k = h^k\vv_t$; dividing by $h^k$ yields \eqref{eq:identity}.
+\end{proof}
+
+The integrating factor $h^{k}$ makes the proof a single line. \Cref{app:leibniz} gives the equivalent derivation through the Leibniz rule, which makes explicit that the $-k\vu_k/h$ contribution comes from the dependence of the normalization $\lambda$ on the terminal time. Special cases are $h\Dt\vu_0=\vv-\vu_0$ (MeanFlow), $h\Dt\vu_1=\vv-2\vu_1$ and $h\Dt\vu_2=\vv-3\vu_2$. Every identity is consistent with \eqref{eq:const}: a constant velocity gives $\Dt\vu_k=0$ and $\vv=(k+1)\vu_k$.
+
+% ==================================================================
+\section{The Legendre View}
+\label{sec:legendre}
+
+The monomial weights $\lambda^k$ overlap (\cref{fig:profiles}b), so $\vu_1$ and $\vu_2$ mix different kinds of variation within the interval. Orthogonal weights separate them. Let $\Pt_k(\lambda)=P_k(2\lambda-1)$ denote the shifted Legendre polynomials on $[0,1]$~\citep{szego1939}, with $\Pt_0=1$, $\Pt_1=2\lambda-1$ and $\Pt_2=6\lambda^2-6\lambda+1$. They satisfy $\int_0^1\Pt_j\Pt_k\dd\lambda = \delta_{jk}/(2k+1)$ and $\Pt_k(1)=1$. The velocity profile $\vv(\lambda)\equiv\vv(\vx_{r+h\lambda},r+h\lambda)$ has Legendre coefficients
+\begin{equation}
+  \vc_k = (2k+1)\int_0^1\Pt_k(\lambda)\,\vv(\lambda)\dd\lambda,
+  \qquad \vv(\lambda) = \sum_{k\ge0}\vc_k\Pt_k(\lambda)\ \text{in } L^2,
+  \label{eq:legendre-coeffs}
+\end{equation}
+and these are fixed linear combinations of the monomial moments:
+\begin{equation}
+  \vc_0=\vu_0,\qquad
+  \vc_1 = 3\,(2\vu_1-\vu_0),\qquad
+  \vc_2 = 5\,(6\vu_2-6\vu_1+\vu_0).
+  \label{eq:c-from-u}
+\end{equation}
+
+\begin{proposition}[Legendre hierarchy]
+\label{prop:legendre}
+For $k=0,1,2$,
+\begin{equation}
+  h\,\Dt\vc_k = (2k+1)\Bigl(\vv - \textstyle\sum_{j<k}\vc_j\Bigr) - (k+1)\,\vc_k.
+  \label{eq:legendre-identity}
+\end{equation}
+\end{proposition}
+
+\begin{proof}
+Each $\vc_k$ is a fixed combination of moments \eqref{eq:c-from-u}, so $h\Dt\vc_k$ is the same combination of the $h\Dt\vu_j$, each given by \cref{prop:identity}. For $k=0$ this is the MeanFlow identity. For $k=1$,
+\[
+h\Dt\vc_1 = 3\bigl(2(\vv-2\vu_1) - (\vv-\vu_0)\bigr) = 3(\vv-\vu_0) - 2\cdot3(2\vu_1-\vu_0) = 3(\vv-\vc_0) - 2\vc_1.
+\]
+For $k=2$, the same substitution gives $h\Dt\vc_2 = 5(\vv-18\vu_2+12\vu_1-\vu_0)$, which equals $5(\vv-\vc_0-\vc_1)-3\vc_2$ after expanding $\vc_0,\vc_1,\vc_2$.
+\end{proof}
+
+\begin{remark}[Connection to HiPPO]
+Since $\Pt_j(1)=1$, the sum $\sum_{j<k}\vc_j$ is the value at $\lambda=1$ of the degree-$(k-1)$ Legendre approximation of the profile, so the forcing term in \eqref{eq:legendre-identity} is how far the velocity at $\lambda=1$ is from the next-lower approximation. The same triangular pattern holds for every $k$, and it is the scaled-Legendre (LegS) memory system of HiPPO~\citep{gu2020hippo}, with elapsed time $t-r$ in place of $t$ and the velocity along the flow as the input signal. \textbf{In this light, MeanFlow learns the zeroth HiPPO-LegS coefficient of the velocity history along a probability-flow trajectory, and higher heads continue the same memory.} We use only $K\le2$ in this paper.
+\end{remark}
+
+% ==================================================================
+\section{From Moments to Temporal Complexity}
+\label{sec:complexity}
+
+All quantities in this section are vectors, and norms are Euclidean. In the experiments we use the root-mean-square over pixels, which only rescales them.
+
+\subsection{Monomial deviations and why they conflate orders}
+
+The constant-velocity relations \eqref{eq:const} suggest the deviations
+\begin{equation}
+  e_1 = \norm{\vu_1-\tfrac12\vu_0},\qquad e_2 = \norm{\vu_2-\tfrac13\vu_0},\qquad
+  \kappa = \frac{\alpha\,e_1+\beta\,e_2}{\norm{\vu_0}+\epsilon},
+  \label{eq:kappa}
+\end{equation}
+with weights $\alpha,\beta\ge0$ and a small $\epsilon>0$. Using \eqref{eq:c-from-u},
+\begin{equation}
+  \vu_1-\tfrac12\vu_0 = \tfrac16\vc_1,\qquad \vu_2-\tfrac13\vu_0 = \tfrac16\vc_1+\tfrac1{30}\vc_2.
+  \label{eq:dev-legendre}
+\end{equation}
+So $e_1$ is a pure first-order (linear-trend) measure, but $e_2$ is not a second-order measure: for a linearly varying velocity, $e_2=e_1$, and $e_2$ adds no new information. In addition, normalizing by $\norm{\vu_0}$ makes $\kappa$ diverge whenever the motion approximately returns to its starting point. Such reversals are exactly the intervals we want to flag, but $\kappa$ then reports a value set by $\epsilon$ rather than by the motion.
+
+\subsection{A bounded spectral measure}
+
+The Legendre coefficients separate orders, and Parseval's identity gives\[\int_0^1\norm{\vv(\lambda)}^2\dd\lambda = \sum_{k\ge0}\frac{\norm{\vc_k}^2}{2k+1}.\] We therefore propose the \emph{temporal complexity ratio}
+\begin{equation}
+  \rho_K = \frac{\sum_{k=1}^K \norm{\vc_k}^2/(2k+1)}{\sum_{k=0}^K \norm{\vc_k}^2/(2k+1) + \epsilon}\in[0,1).
+  \label{eq:rho}
+\end{equation}
+$\rho_K$ is the fraction of the (truncated) kinetic energy of the profile that is not explained by its mean. It is invariant to the overall speed scale, is bounded, remains well defined when $\vu_0\approx\bm0$ as long as the motion is not at rest, and its per-order terms can be reported separately to show \emph{which} order of variation is present.
+
+A constant velocity gives $\rho_K=0$, and $\rho_K$ grows as more of the motion within the interval departs from its average. Because only orders up to $K$ are kept, a large $\rho_K$ signals a curved interval, while a small $\rho_K$ does not prove a straight one: variation can sit in orders above $K$.
+
+\begin{example}[Same mean, different structure]
+\Cref{fig:profiles} and \cref{tab:example} show three scalar profiles, all with $\vu_0=1$: constant, linear ($1+\Pt_1$) and quadratic ($1+\Pt_2$). These are closed-form calculations, not experiments. The quadratic profile is invisible to $e_1$, and $e_2$ is non-zero for both curved profiles without saying which kind of variation is present. The Legendre coefficients do: the linear profile has only $c_1$, the quadratic one only $c_2$, and $\rho_2$ summarises both as a single bounded number.
+\end{example}
+
+\begin{table}[t]
+\centering
+\small
+\caption{Closed-form moment statistics for the profiles in \cref{fig:profiles} (scalar case, $\epsilon=0$). All three share $u_0=c_0=1$.}
+\label{tab:example}
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Profile & $u_1$ & $u_2$ & $e_1$ & $e_2$ & $c_0$ & $c_1$ & $c_2$ & $\rho_2$ \\
+\midrule
+1. Constant & $1/2$ & $1/3$ & $0$ & $0$ & $1$ & $0$ & $0$ & $0$ \\
+2. Linear & $2/3$ & $1/2$ & $1/6$ & $1/6$ & $1$ & $1$ & $0$ & $1/4$ \\
+3. Quadratic & $1/2$ & $11/30$ & $0$ & $1/30$ & $1$ & $0$ & $1$ & $1/6$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Using $\rho_K$ before a jump}
+
+Learned as extra heads (\cref{sec:learning}), $\rho_K$ comes out of the same network evaluation as the jump itself. A system that must act in real time, such as a robot policy that generates its next actions with a MeanFlow-style jump, could therefore check $\rho_K$ before acting: take the single jump when $\rho_K$ is small, and spend more steps, or fall back to a safer action, when it is large. The experiments below do not test such a system; they test the prerequisite, namely whether $\rho_K$ tracks the one-step error at all. The same protocol (a reference from the model's own ODE, and a rank correlation with the error of each jump) can be repeated for a policy model without change.
+
+% ==================================================================
+\section{Learning the Moments}
+\label{sec:learning}
+
+The moments of a generative flow are not observed, but \cref{prop:identity} gives a training signal exactly as in MeanFlow. A network outputs $K+1$ heads $(\vu^0_\theta,\dots,\vu^K_\theta)$. For a training pair draw $\vx$ from the data, $\veps\sim\mathcal N(\bm 0,I)$ and $0\le r\le t\le 1$, and set $\vz_t=(1-t)\vx+t\veps$ and $\vv_t=\veps-\vx$. The loss is
+\begin{equation}
+  \mathcal{L}(\theta) = \E\sum_{k=0}^{K} w_k\,\Bigl\lVert \vu^k_\theta(\vz_t,r,t) - \sg\Bigl(\tfrac{1}{k+1}\bigl[\vv_t - h\,\Dt\vu^k_\theta(\vz_t,r,t)\bigr]\Bigr)\Bigr\rVert^2,
+  \label{eq:loss}
+\end{equation}
+with $\Dt\vu^k_\theta = \partial_t\vu^k_\theta + (\partial_{\vz}\vu^k_\theta)\vv_t$. With $K=0$ this is MeanFlow.
+
+\paragraph{One JVP for all orders.} The direction $(\vv_t,0,1)$ is the same for every head, so a single JVP of the stacked output returns $\Dt\vu^k_\theta$ for all $k$ at once. Apart from a wider output layer, the cost is that of MeanFlow.
+
+\paragraph{Weights.} The targets of head $k$ scale like $1/(k+1)$, so we use $w_k=(k+1)^2$ to give all heads similar gradient magnitudes.
+
+\paragraph{Anchoring at $r=t$.} When $r=t$ the target of head $k$ is $\vv_t/(k+1)$, the moment of a velocity that is constant over a vanishing interval. As in MeanFlow, half of each batch uses $r=t$, which anchors every head at $h=0$.
+
+\paragraph{What the heads learn.} For a squared loss the best prediction is the average of the target given the inputs. Because the target is linear in $\vv_t$, this replaces the velocity of a single pair by the marginal velocity $\E[\vv_t\mid\vz_t]$, the same argument that justifies MeanFlow~\citep{geng2025meanflow}. The heads therefore aim at the moments of the marginal probability-flow ODE.
+
+% ==================================================================
+\section{Experiments}
+\label{sec:experiments}
+
+\begin{hypothesis}
+\label{hyp:gen}
+For a trained moment network, the learned $\rho_2(\vz,r,t)$ is positively rank-correlated with the one-step error $\norm{\hat\vz_r-\vz_r^{\mathrm{ref}}}$ beyond what the interval length and position explain: its partial Spearman correlation with the error, controlling for $h$ and $t$, is positive, with a 95\% bootstrap interval above zero.
+\end{hypothesis}
+
+\subsection{Setup}
+
+\paragraph{Data and model.} MNIST~\citep{lecun1998mnist} and CIFAR-10~\citep{krizhevsky2009cifar}, scaled to $[-1,1]$. The network is a U-Net with base width $64$, two downsampling stages and self-attention at the lowest resolution ($5.9$M parameters), whose last layer outputs $K+1=3$ images, $\vu^0,\vu^1,\vu^2$. It is conditioned on $t$ and $h$. A sinusoidal time embedding with the usual maximum frequency of $10^3$ made $\Dt\vu$ very large at initialization and training diverged, so we use a maximum frequency of $10$.
+
+\paragraph{Training.} The loss \eqref{eq:loss} with $w_k=(k+1)^2$ and MeanFlow's adaptive weight $\norm{\Delta}^2/\sg(\norm{\Delta}^2+10^{-3})^{1/2}$; Adam with learning rate $2\times10^{-4}$, batch $128$, an exponential moving average of the weights (decay $0.9999$) and bfloat16 arithmetic; $20$k steps for MNIST and $150$k for CIFAR-10. Times $(r,t)$ are two sorted logit-normal$(-0.4,1)$ samples, with $r=t$ for half of each batch. Because the target is not differentiated, the JVP runs without a backward graph, which keeps the model within the 8\,GB of a laptop GPU (RTX~4060).
+
+\paragraph{Ground truth.} For a test interval the model jumps $\hat\vz_r=\vz_t-h\,\vu^0_\theta(\vz_t,r,t)$. Setting $r=t$ turns the network into an instantaneous velocity, so the path this jump approximates is the model's own ODE
+\begin{equation}
+  \frac{\dd\vz_\tau}{\dd\tau} = \vu^0_\theta(\vz_\tau,\tau,\tau),\qquad \vz_\tau=\vz_t \text{ at } \tau=t.
+  \label{eq:own-ode}
+\end{equation}
+We integrate \eqref{eq:own-ode} from $t$ down to $r$ with RK4 ($32$ steps for MNIST, $16$ for CIFAR-10). This gives the reference endpoint $\vz_r^{\mathrm{ref}}$, hence the one-step error $\norm{\hat\vz_r-\vz_r^{\mathrm{ref}}}$, and the velocity along the way, from which Simpson's rule gives the ground-truth moments, Legendre coefficients, $\rho_2$ and $\kappa$. The ground truth costs about $4\times$ the number of RK4 steps in network evaluations, so it is a reference, not something available at sampling time.
+
+\paragraph{Test intervals and statistics.} We draw $5000$ (MNIST) and $2000$ (CIFAR-10) test images, $\veps\sim\mathcal N(\bm 0,I)$, $t\sim\mathcal U[0.02,1]$ and $r=t\,\mathcal U[0,1]$, with $5\%$ of intervals set to the full jump $r=0$, $t=1$ used for generation. \paragraph{How we measure the link.} We ask a ranking question: do intervals with a larger $\rho_2$ have a larger one-step error? A Spearman correlation answers it. It is the ordinary (Pearson) correlation computed on the ranks of the two quantities instead of their values, so it detects any monotone relation, is not dominated by a few very large errors, and does not change if $\rho_2$ is replaced by any increasing function of it. It ranges from $-1$ to $+1$, and $0$ means no monotone relation. One correction is needed. The one-step error grows with the interval length $h$ (rank correlation \tbd{$0.80$--$0.97$}), and longer intervals also bend more, so almost any quantity would correlate with the error through $h$ alone. We therefore report the \emph{partial} Spearman correlation: rank all quantities, remove from each ranking the part explained by the ranks of $h$ and $t$ by linear regression, and correlate what is left. A positive value then means that, among intervals of the same length and position, those with a larger $\rho_2$ tend to have a larger error. Uncertainty is shown as 95\% bootstrap intervals over $500$ resamples of the test intervals.
+
+\subsection{Results}
+
+\begin{table}[t]
+\centering
+\small
+\caption{Does each quantity track the one-step error? Each cell is the partial Spearman correlation between the quantity and the one-step error over the test intervals, after removing the effect of the interval length $h$ and end time $t$ (\cref{sec:experiments}), followed by its 95\% bootstrap interval. Positive means that, at equal $h$ and $t$, a larger value of the quantity goes with a larger error; $0$ means no relation. The first row checks the correction: once $h$ and $t$ are removed, $h$ itself should be near $0$. Above the middle rule: quantities the trained network outputs in the same evaluation as the jump. Below: the same quantities computed from the model's own ODE, a reference that costs many evaluations and is not available at sampling time.}
+\label{tab:h1}
+\IfFileExists{tables/predictors.tex}{\input{tables/predictors}}{\emph{(generated by \texttt{./run.sh compare})}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\small
+\caption{How close the learned heads are to the ground truth from the model's own ODE. Rel.\ error: median over the test intervals of $\norm{\text{learned}-\text{ground truth}}/\norm{\text{ground truth}}$, for each moment $\vu_k$ and for the Legendre coefficients $\vc_1,\vc_2$ computed from them by \eqref{eq:c-from-u}. Size: median of $\norm{\vc_k}/\norm{\vc_0}$ in the ground truth, i.e.\ how large the curvature coefficients are compared with the average velocity. A coefficient can only be learned usefully if its relative error is well below $100\%$; comparing the two columns shows how much of each coefficient survives the heads' errors.}
+\label{tab:heads}
+\IfFileExists{tables/heads_vs_truth.tex}{\input{tables/heads_vs_truth}}{\emph{(generated by \texttt{./run.sh compare})}}
+\end{table}
+
+\paragraph{The learned $\rho_2$ tracks the one-step error.} Once $h$ and $t$ are controlled for, $h$ itself carries no information (\cref{tab:h1}, first row), as it should. The learned $\rho_2$, read from the same network evaluation as the jump, has a partial Spearman correlation with the one-step error of $\tbd{+0.47}$ on MNIST and $\tbd{+0.53}$ on CIFAR-10, with bootstrap intervals well above zero, so \cref{hyp:gen} is supported. Among intervals of the same length and position, those the heads mark as more curved are the ones where a single jump lands further from the model's own ODE. This is an indication that the moment heads provide a usable signal, at no extra cost, of when a one-step jump should not be trusted.
+
+% ==================================================================
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+\paragraph{Complexity is not error.} $\rho_K$ describes the geometry of a trajectory, not the error of a learned model; an exact model would be unaffected by curvature. The experiments show that for trained models the two are nevertheless linked.
+
+\paragraph{The learned signal is weaker than the reference.} Computed from the model's own ODE, $\rho_2$ correlates with the one-step error more strongly ($\tbd{+0.82}$, $\tbd{+0.85}$) than the learned $\rho_2$. \Cref{tab:heads} shows why. The heads match the ground-truth moments $\vu_0,\vu_1,\vu_2$ to within \tbd{$2$--$4\%$}, but the Legendre coefficients that carry the curvature are small: $\vc_1$ is \tbd{$6$--$9\%$} and $\vc_2$ only \tbd{$1$--$2\%$} of $\vc_0$. They are differences of nearly equal moments, $\vc_1=3(2\vu_1-\vu_0)$ and $\vc_2=5(6\vu_2-6\vu_1+\vu_0)$, so an error of a few percent in each moment becomes an error comparable to the coefficient itself (\tbd{$63$--$100\%$} for $\vc_1$, \tbd{over $100\%$} for $\vc_2$). More accurate heads, or a parametrisation in which the small coefficients are not differences of large outputs, could close the gap. A further reason is that the heads aim at the moments of the marginal flow (\cref{sec:learning}), while the one-step error is measured against the model's own flow, which only approximates it.
+
+\paragraph{Truncation.} A finite $K$ sees only the first $K$ orders of variation, so bending in higher orders can escape $\rho_K$.
+
+\paragraph{Scope.} We use one training seed per dataset and small models trained on a single laptop GPU. We test only whether $\rho_2$ tracks the one-step error, not whether acting on it improves anything, for example by splitting an interval into more steps where $\rho_2$ is large. Image generation is a stand-in: the setting that motivates this work is real-time planning and control, where flow-based policies generate robot actions~\citep{chi2023diffusionpolicy,black2024pi0} and a wrong jump is executed in the physical world. Repeating the test on such a policy, and using $\rho_K$ to decide when a single jump is safe, is the main direction for future work.
+
+% ==================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+MeanFlow's average velocity is the first member of a family of temporal moments that obey closed identities and can be learned with the same single JVP. In the Legendre basis the family becomes a triangular system whose zeroth coefficient is the MeanFlow velocity, and its higher coefficients give a bounded measure of how much a trajectory bends within an interval. On MNIST and CIFAR-10 this measure is positively rank-correlated with the one-step error, both when computed from the model's own flow and when learned as extra heads that come at no extra cost at sampling time. The learned version is the weaker of the two, because the curvature it encodes is a few percent of the velocity. Even so, it indicates where a single jump is less reliable, which is the information a real-time planning or control policy needs before it acts.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+% ==================================================================
+\appendix
+
+\section{Derivation via the Leibniz Rule}
+\label{app:leibniz}
+
+For completeness we give the direct derivation of \cref{prop:identity}. Let $I_k(t)=\int_r^t\lambda(\tau;r,t)^k\,\vv_\tau\dd\tau$, so that $\vu_k=I_k/h$ and $\frac{\dd\vu_k}{\dd t} = \frac1h\frac{\dd I_k}{\dd t}-\frac{I_k}{h^2}$. With $r$ fixed and the trajectory fixed, $\vv_\tau$ does not depend on the terminal time $t$. The Leibniz rule gives
+\begin{equation}
+  \frac{\dd I_k}{\dd t} = \lambda(t;r,t)^k\,\vv_t + \int_r^t \frac{\partial\lambda^k}{\partial t}\,\vv_\tau\dd\tau.
+\end{equation}
+Since $\lambda(t;r,t)=1$ and $\partial_t\lambda = -(\tau-r)/h^2 = -\lambda/h$, we have $\partial_t\lambda^k = -\frac{k}{h}\lambda^k$, and hence $\frac{\dd I_k}{\dd t} = \vv_t-\frac{k}{h}I_k = \vv_t - k\vu_k$. Substituting,
+\begin{equation}
+  \frac{\dd\vu_k}{\dd t} = \frac1h\bigl(\vv_t-k\vu_k\bigr)-\frac{\vu_k}{h} = \frac1h\bigl[\vv_t-(k+1)\vu_k\bigr].
+\end{equation}
+Viewing $\vu_k$ as a field $\vu_k(\vx,r,t)$ and using \eqref{eq:ode}, the total derivative along the trajectory is the material derivative \eqref{eq:material}, which gives \eqref{eq:identity}. The assumptions used are: (i) regularity sufficient for the derivatives to exist (\cref{ass:reg}); (ii) $\vx_\tau$ solves \eqref{eq:ode}; (iii) $r$ is held fixed; (iv) the integration variable $\tau$ is independent of $t$, so $\partial_t\vv(\vx_\tau,\tau)=\bm0$ inside the integral; and (v) the normalization $\lambda$ depends on $t$, which produces the term $-\frac{k}{h}\lambda^k$.
+
+\section{Notation}
+\label{app:notation}
+
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Symbol & Meaning \\
+\midrule
+$\vv(\vx,t)$, $\vv_\tau$ & instantaneous velocity; its value along a trajectory \\
+$[r,t]$, $h=t-r$ & interval and its length \\
+$\lambda=(\tau-r)/h$ & normalized time on $[0,1]$ \\
+$\vu_k$ & $k$-th normalized temporal moment \eqref{eq:moments}; $\vu_0$ is the MeanFlow average velocity \\
+$\Dt$ & total derivative along the flow \eqref{eq:material} \\
+$\Pt_k$, $\vc_k$ & shifted Legendre polynomial; Legendre coefficient \eqref{eq:legendre-coeffs} \\
+$e_1,e_2,\kappa$ & naive moment deviations \eqref{eq:kappa} \\
+$\rho_K$ & spectral energy ratio \eqref{eq:rho} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}

@@ -1,0 +1,8 @@
+.venv/
+data/
+runs/
+__pycache__/
+paper/*.aux
+paper/*.log
+*.zip
+.DS_Store
